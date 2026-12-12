@@ -139,7 +139,7 @@ def save_model(model, base_sha, label):
 @app.get("/api/approvals")
 def get_approvals():
     try:
-        return block.parse(CFG.read_text()) | {"enums": block.ENUMS}
+        return block.parse(CFG.read_text()) | {"enums": block.ENUMS, "schema": block.SCHEMA}
     except block.Unsupported as e:
         raise HTTPException(422, f"read-only: {e}")
 

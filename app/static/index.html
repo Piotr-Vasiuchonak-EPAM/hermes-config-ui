@@ -28,6 +28,8 @@ header .wrap{display:flex;align-items:center;gap:10px;padding:12px 18px;flex-wra
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px}
 .set{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .set .k{font:12px var(--mono);color:var(--mut)}.set .d{font-size:12px;color:var(--mut)}
+.set.dflt{opacity:.6}.set.dflt:hover{opacity:1}.set .k button{float:right;font-size:11px}
+.set .in{min-width:0}
 .seg{display:inline-flex;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:3px;gap:3px;align-self:flex-start}
 .seg button{font:inherit;font-size:13px;border:0;background:transparent;color:var(--mut);padding:4px 12px;border-radius:7px;cursor:pointer;transition:.15s}
 .seg button:hover{color:var(--txt)}.seg button.on{background:var(--acc);color:#fff;box-shadow:0 2px 8px rgba(79,140,255,.4)}
@@ -83,6 +85,9 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;b
  <div style="flex-basis:100%;display:flex;justify-content:flex-end"><span id="state">loading…</span></div>
 </div></header>
 <div class="wrap">
+<section class="card"><h2>Settings <span class="pill" id="scnt"></span><span class="pill">⚡ applies live</span><span class="pill">dimmed = Hermes default, not in file</span></h2>
+ <div class="grid" id="settings"></div></section>
+
 <section class="card"><h2>Deny rules <span class="pill" id="cnt"></span><span class="pill">hard floor · beats yolo / mode off</span><span class="pill">⚡ applies live</span></h2>
  <div class="toolbar"><input class="in" id="filter" placeholder="🔍 filter rules   ( / )"><input class="in" id="newp" placeholder="＋ new glob, e.g. *terraform destroy*"><button class="btn" id="add">Add rule</button></div>
  <div class="chips" id="chips"></div>
@@ -106,7 +111,29 @@ const api=async(m,u,b)=>{const r=await fetch(u,{method:m,headers:{'Content-Type'
 const st=(t,c)=>{$('state').textContent=t;$('state').className=c||''};
 const toast=(t,c)=>{const d=document.createElement('div');d.textContent=t;if(c)d.className=c;$('toast').append(d);setTimeout(()=>d.remove(),3500)};
 const famOf=p=>/hermes-config|helper\.sock/.test(p)?'guard':/^aws\b/.test(p)?'aws':/^(doas|su|pkexec|sudo)\b/.test(p)?'sys':'other';
+const keyOf=k=>M.keys.find(x=>x.key===k);
+function setKey(k,v){const e=keyOf(k);if(e)e.value=v;else{const i=M.keys.findIndex(x=>x.key==='deny');M.keys.splice(i<0?M.keys.length:i,0,{key:k,value:v})}change()}
+function unsetKey(k){M.keys=M.keys.filter(x=>x.key!==k);change()}
+function renderSettings(){const S=$('settings');S.innerHTML='';const sch=M.schema||{};let inFile=0;
+ const extra=M.keys.filter(x=>x.key!=='deny'&&!sch[x.key]).map(x=>[x.key,{type:'raw',desc:'Unknown to this UI (kept as is).'}]);
+ for(const [k,s] of [...Object.entries(sch),...extra]){const e=keyOf(k),v=e?e.value:s.default;if(e)inFile++;
+  const box=document.createElement('div');box.className='set'+(e?'':' dflt');
+  box.innerHTML=`<div class="k"></div><div class="d"></div><div class="c"></div>`;
+  box.querySelector('.k').textContent=k;box.querySelector('.d').textContent=s.desc||'';const c=box.querySelector('.c');
+  if(e&&s.type!=='raw'){const b=document.createElement('button');b.className='btn ghost';b.textContent='default';b.title='Remove from file: Hermes uses '+JSON.stringify(s.default);b.onclick=()=>unsetKey(k);box.querySelector('.k').append(b)}
+  if(s.type==='enum'||s.type==='bool'){const seg=document.createElement('div');seg.className='seg';
+   for(const o of (s.type==='bool'?[true,false]:s.choices)){const b=document.createElement('button');b.textContent=String(o);
+    if(o===v)b.className='on'+((o==='off'||o==='approve')?' warn':'');b.onclick=()=>{if(o!==v||!e)setKey(k,o)};seg.append(b)}c.append(seg)}
+  else if(s.type==='raw'){c.innerHTML='<code></code>';c.firstChild.textContent=JSON.stringify(v)}
+  else{const i=document.createElement('input');i.className='in';
+   i.value=s.type==='list'?(v||[]).join(', '):(v??'');i.placeholder=s.type==='list'?'comma-separated, empty = requester + admins':'';
+   if(s.type==='int'){i.type='number';i.min=s.min;i.max=s.max}
+   i.onchange=()=>{let nv=i.value;if(s.type==='int'){nv=+nv;if(!Number.isInteger(nv)||nv<s.min||nv>s.max){toast(`${k}: integer ${s.min}..${s.max}`,'err');i.value=v;return}}
+    if(s.type==='list')nv=nv.split(',').map(x=>x.trim()).filter(Boolean);setKey(k,nv)};c.append(i)}
+  S.append(box)}
+ $('scnt').textContent=`${inFile} set in file`}
 function render(){
+ renderSettings();
  const counts={all:M.deny.length,sys:0,aws:0,guard:0,other:0,off:0};
  M.deny.forEach(d=>{counts[famOf(d.pattern)]++;if(!d.enabled)counts.off++});
  $('chips').innerHTML='';[['all','All'],['sys','System'],['aws','AWS'],['guard','Guard'],['other','Other'],['off','Disabled']].forEach(([f,l])=>{
@@ -131,10 +158,10 @@ function render(){
 function change(){render();st('● unsaved…','pend');clearTimeout(timer);timer=setTimeout(save,800)}
 async function save(){const body={block_sha:M.block_sha,keys:M.keys,deny:M.deny};
  try{const r=await api('PUT','/api/approvals',body);if(r.before){undo.push({before:r.before,after:r.rev});redo=[]}
-  M={...r.model,enums:M.enums};st(`✓ saved ${new Date().toLocaleTimeString()} · ${r.summary} · ${r.rev}`,'ok');toast(`Saved: ${r.summary}`,'ok');render();loadHist()}
+  M={...r.model,enums:M.enums,schema:M.schema};st(`✓ saved ${new Date().toLocaleTimeString()} · ${r.summary} · ${r.rev}`,'ok');toast(`Saved: ${r.summary}`,'ok');render();loadHist()}
  catch(e){if(e.status===409){st('changed on disk: reloaded','err');toast('Changed on disk. Reloaded, your last edit is lost.','err');await load(true)}else{st('save failed: '+e.message,'err');toast('Save failed: '+e.message,'err');await load(true)}}}
 async function restoreRev(rev,label){clearTimeout(timer);const r=await api('POST','/api/restore',{block_sha:M.block_sha,rev});
- M={...r.model,enums:M.enums};st(`✓ ${label} ${rev} · ${r.summary} · ${r.rev}`,'ok');toast(`${label} ${rev}`,'ok');render();loadHist();return r}
+ M={...r.model,enums:M.enums,schema:M.schema};st(`✓ ${label} ${rev} · ${r.summary} · ${r.rev}`,'ok');toast(`${label} ${rev}`,'ok');render();loadHist();return r}
 async function doUndo(){if(!undo.length)return;const u=undo.pop();try{await restoreRev(u.before,'undo to');redo.push(u)}catch(e){undo.push(u);toast('Undo failed: '+e.message,'err');load(true)}render()}
 async function doRedo(){if(!redo.length)return;const u=redo.pop();try{await restoreRev(u.after,'redo to');undo.push(u)}catch(e){redo.push(u);toast('Redo failed: '+e.message,'err');load(true)}render()}
 $('undo').onclick=doUndo;$('redo').onclick=doRedo;

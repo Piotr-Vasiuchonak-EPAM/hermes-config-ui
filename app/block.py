@@ -9,9 +9,36 @@ import re
 
 import yaml
 
-ENUMS = {"mode": ["manual", "smart", "off"], "cron_mode": ["deny", "approve"],
-         "unattended_mode": ["deny", "approve"]}
-BOOLS = {"destructive_slash_confirm"}
+# Scalar keys of `approvals:` (Hermes Agent v1.0.2, hermes_cli/config_defaults.py).
+# type: enum | bool | int | str | list. `default` is the Hermes value when the key is absent.
+SCHEMA = {
+    "mode": {"type": "enum", "choices": ["manual", "smart", "off"], "default": "smart",
+             "desc": "Prompt for dangerous commands. off = yolo (deny rules still apply)."},
+    "cron_mode": {"type": "enum", "choices": ["deny", "approve"], "default": "deny",
+                  "desc": "Cron jobs: no user present."},
+    "unattended_mode": {"type": "enum", "choices": ["deny", "approve"], "default": "deny",
+                        "desc": "Unattended platforms (webhooks, no /approve channel)."},
+    "single_query_mode": {"type": "enum", "choices": ["deny", "approve"], "default": "deny",
+                          "desc": "hermes chat -q runs: nobody answers a prompt."},
+    "timeout": {"type": "int", "min": 10, "max": 3600, "default": 300,
+                "desc": "Seconds before an unanswered prompt fails closed."},
+    "discord_prompt_timeout": {"type": "int", "min": 30, "max": 3600, "default": 300,
+                               "desc": "Seconds the Discord buttons stay clickable."},
+    "smart_policy": {"type": "str", "default": "",
+                     "desc": "Extra rules for the smart-approval guardian prompt (one line)."},
+    "denial_breaker_threshold": {"type": "int", "min": 0, "max": 100, "default": 3,
+                                 "desc": "Guardian DENYs in a row before a hard stop. 0 = off."},
+    "approvers": {"type": "list", "default": ["*"],
+                  "desc": "Who may answer a chat approval. * = any admitted member; empty = requester + admins."},
+    "approvers_only": {"type": "bool", "default": False,
+                       "desc": "Exec approvals need a listed approver or admin, never only the requester."},
+    "mcp_reload_confirm": {"type": "bool", "default": True,
+                           "desc": "Confirm /reload mcp (it invalidates the prompt cache)."},
+    "destructive_slash_confirm": {"type": "bool", "default": True,
+                                  "desc": "Confirm /clear, /new, /reset, /undo."},
+}
+ENUMS = {k: v["choices"] for k, v in SCHEMA.items() if v["type"] == "enum"}
+BOOLS = {k for k, v in SCHEMA.items() if v["type"] == "bool"}
 KEY_RE = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*):(?:\s+(.*?))?\s*$")
 ON_RE = re.compile(r"^    - (.*?)\s*$")
 OFF_RE = re.compile(r"^  #\s*- (.*?)\s*$")
@@ -45,7 +72,7 @@ def _load_scalar(raw):
 def parse(text):
     lines = text.splitlines(keepends=True)
     s, e = span(lines)
-    keys, deny, in_deny = [], [], False
+    keys, deny, in_deny, in_list = [], [], False, None
     for raw in lines[s + 1:e]:
         l = raw.rstrip("\n")
         if not l.strip():
@@ -58,14 +85,20 @@ def parse(text):
         if m and in_deny:
             deny.append({"pattern": str(_load_scalar(m.group(1))), "enabled": True})
             continue
+        if m and in_list is not None:  # block list of a list-type key, e.g. approvers
+            in_list["value"].append(str(_load_scalar(m.group(1))))
+            continue
         m = KEY_RE.match(l)
         if m:
             k, v = m.group(1), m.group(2)
-            in_deny = k == "deny"
+            in_deny, in_list = k == "deny", None
             if in_deny:
                 if v not in (None, "[]"):
                     raise Unsupported("deny must be a block list")
                 keys.append({"key": "deny"})
+            elif v is None and SCHEMA.get(k, {}).get("type") == "list":
+                in_list = {"key": k, "value": []}
+                keys.append(in_list)
             else:
                 keys.append({"key": k, "value": _load_scalar(v)})
             continue
@@ -90,6 +123,8 @@ def ser(v):
         return "null"
     if isinstance(v, (int, float)):
         return str(v)
+    if isinstance(v, list):  # flow list, valid YAML: ["*", "123"]
+        return json.dumps(v)
     v = str(v)
     return v if _plain_ok(v) else json.dumps(v)
 
@@ -105,6 +140,15 @@ def validate(model):
             raise ValueError(f"{key}: value must be one of {ENUMS[key]}")
         if key in BOOLS and not isinstance(k.get("value"), bool):
             raise ValueError(f"{key}: value must be true or false")
+        sc, v = SCHEMA.get(key, {}), k.get("value")
+        if sc.get("type") == "int" and (isinstance(v, bool) or not isinstance(v, int)
+                                        or not sc["min"] <= v <= sc["max"]):
+            raise ValueError(f"{key}: value must be an integer {sc['min']}..{sc['max']}")
+        if sc.get("type") == "str" and (not isinstance(v, str) or "\n" in v):
+            raise ValueError(f"{key}: value must be one line of text")
+        if sc.get("type") == "list" and (not isinstance(v, list) or not all(
+                isinstance(x, str) and x.strip() and "\n" not in x for x in v)):
+            raise ValueError(f"{key}: value must be a list of non-empty strings")
     pats = [d["pattern"] for d in model["deny"]]
     for p in pats:
         if not isinstance(p, str) or not p.strip() or "\n" in p:
