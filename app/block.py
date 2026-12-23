@@ -40,8 +40,8 @@ SCHEMA = {
 ENUMS = {k: v["choices"] for k, v in SCHEMA.items() if v["type"] == "enum"}
 BOOLS = {k for k, v in SCHEMA.items() if v["type"] == "bool"}
 KEY_RE = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*):(?:\s+(.*?))?\s*$")
-ON_RE = re.compile(r"^    - (.*?)\s*$")
-OFF_RE = re.compile(r"^  #\s*- (.*?)\s*$")
+ON_RE = re.compile(r"^(?: {2}| {4})- (.*?)\s*$")  # 2 or 4 spaces: Hermes may rewrite the list at key indent
+OFF_RE = re.compile(r"^ {2,4}#\s*- (.*?)\s*$")
 
 
 class Unsupported(Exception):
@@ -73,6 +73,7 @@ def parse(text):
     lines = text.splitlines(keepends=True)
     s, e = span(lines)
     keys, deny, in_deny, in_list = [], [], False, None
+    indent = 4
     for raw in lines[s + 1:e]:
         l = raw.rstrip("\n")
         if not l.strip():
@@ -83,6 +84,7 @@ def parse(text):
             continue
         m = ON_RE.match(l)
         if m and in_deny:
+            indent = len(l) - len(l.lstrip())
             deny.append({"pattern": str(_load_scalar(m.group(1))), "enabled": True})
             continue
         if m and in_list is not None:  # block list of a list-type key, e.g. approvers
@@ -105,7 +107,7 @@ def parse(text):
         raise Unsupported(f"line not supported: {l!r}")
     if not any(k["key"] == "deny" for k in keys):
         keys.append({"key": "deny"})
-    return {"keys": keys, "deny": deny, "block_sha": sha("".join(lines[s:e]))}
+    return {"keys": keys, "deny": deny, "indent": indent, "block_sha": sha("".join(lines[s:e]))}
 
 
 def _plain_ok(p):
@@ -126,7 +128,11 @@ def ser(v):
     if isinstance(v, list):  # flow list, valid YAML: ["*", "123"]
         return json.dumps(v)
     v = str(v)
-    return v if _plain_ok(v) else json.dumps(v)
+    if _plain_ok(v):
+        return v
+    if v.isprintable():  # ruamel style: single quotes, '' for a quote
+        return "'" + v.replace("'", "''") + "'"
+    return json.dumps(v)
 
 
 def validate(model):
@@ -165,9 +171,10 @@ def render(model):
                 out.append("  deny: []\n")
                 continue
             out.append("  deny:\n")
+            ind = " " * (2 if model.get("indent") == 2 else 4)
             for d in model["deny"]:
                 p = ser(d["pattern"])
-                out.append(f"    - {p}\n" if d["enabled"] else f"  #  - {p}\n")
+                out.append(f"{ind}- {p}\n" if d["enabled"] else f"  #  - {p}\n")
         else:
             out.append(f"  {k['key']}: {ser(k['value'])}\n")
     return "".join(out)
