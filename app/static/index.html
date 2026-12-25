@@ -47,8 +47,7 @@ details.acc[open]>summary h2:before{transform:rotate(90deg)}details.acc>summary:
 .chip.on{border-color:var(--acc);color:var(--txt);background:color-mix(in srgb,var(--acc) 15%,var(--panel2))}
 .rules{border:1px solid var(--line);border-radius:10px;overflow:hidden;columns:2;column-gap:0;column-rule:1px solid var(--line)}@media(max-width:700px){.rules{columns:1}}
 .rule{display:flex;align-items:center;gap:10px;padding:7px 10px;border-bottom:1px solid var(--line);background:var(--panel);transition:background .15s}
-.rule{break-inside:avoid}.empty{column-span:all}.rule:hover{background:var(--panel2)}.rule.drag{opacity:.4}.rule.over{box-shadow:inset 0 2px 0 var(--acc)}
-.rule .h{cursor:grab;color:var(--mut);opacity:.4;user-select:none}.rule:hover .h{opacity:1}
+.rule{break-inside:avoid}.empty{column-span:all}.rule:hover{background:var(--panel2)}
 .rule code{flex:1;font:13px var(--mono);word-break:break-all}.rule.off code{color:var(--mut);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--mut) 60%,transparent)}
 .tag{font:11px var(--mono);padding:1px 7px;border-radius:6px;background:var(--panel2);border:1px solid var(--line);color:var(--mut);min-width:44px;text-align:center}
 .tag.aws{color:#f0b429;border-color:rgba(240,180,41,.35)}.tag.sys{color:var(--bad);border-color:rgba(248,81,73,.35)}.tag.guard{color:var(--acc2);border-color:rgba(124,92,255,.4)}
@@ -115,6 +114,9 @@ const api=async(m,u,b)=>{const r=await fetch(u,{method:m,headers:{'Content-Type'
 const st=(t,c)=>{$('state').textContent=t;$('state').className=c||''};
 const toast=(t,c)=>{const d=document.createElement('div');d.textContent=t;if(c)d.className=c;$('toast').append(d);setTimeout(()=>d.remove(),3500)};
 const famOf=p=>/hermes-config|helper\.sock/.test(p)?'guard':/^aws\b/.test(p)?'aws':/^(doas|su|pkexec|sudo)\b/.test(p)?'sys':'other';
+// View order only: group, then pattern. M.deny keeps the file order.
+const FAMS=['sys','aws','guard','other'];
+const byGroup=(a,b)=>FAMS.indexOf(famOf(a.pattern))-FAMS.indexOf(famOf(b.pattern))||a.pattern.localeCompare(b.pattern);
 const keyOf=k=>M.keys.find(x=>x.key===k);
 function setKey(k,v){const e=keyOf(k);if(e)e.value=v;else{const i=M.keys.findIndex(x=>x.key==='deny');M.keys.splice(i<0?M.keys.length:i,0,{key:k,value:v})}change()}
 function unsetKey(k){M.keys=M.keys.filter(x=>x.key!==k);change()}
@@ -142,19 +144,16 @@ function render(){
  M.deny.forEach(d=>{counts[famOf(d.pattern)]++;if(!d.enabled)counts.off++});
  $('chips').innerHTML='';[['all','All'],['sys','System'],['aws','AWS'],['guard','Guard'],['other','Other'],['off','Disabled']].forEach(([f,l])=>{
   if(!counts[f]&&f!=='all')return;const c=document.createElement('span');c.className='chip'+(fam===f?' on':'');c.textContent=`${l} ${counts[f]}`;c.onclick=()=>{fam=f;render()};$('chips').append(c)});
- const f=$('filter').value.toLowerCase(),R=$('rules');R.innerHTML='';const canDrag=!f&&fam==='all';let shown=0;
- M.deny.forEach((d,i)=>{const fm=famOf(d.pattern);
+ const f=$('filter').value.toLowerCase(),R=$('rules');R.innerHTML='';let shown=0;
+ [...M.deny].sort(byGroup).forEach(d=>{const fm=famOf(d.pattern);
   if(f&&!d.pattern.toLowerCase().includes(f))return;if(fam==='off'?d.enabled:(fam!=='all'&&fam!==fm))return;shown++;
-  const row=document.createElement('div');row.className='rule'+(d.enabled?'':' off');row.draggable=canDrag;
-  row.innerHTML=`<span class="h" title="${canDrag?'drag to reorder':'clear filters to reorder'}">⠿</span><label class="sw"><input type="checkbox" ${d.enabled?'checked':''}><span></span></label><span class="tag ${fm}">${fm}</span><code></code><span class="act"><button class="ib" title="edit">✎</button><button class="ib del" title="delete">✕</button></span>`;
+  const row=document.createElement('div');row.className='rule'+(d.enabled?'':' off');
+  row.innerHTML=`<label class="sw"><input type="checkbox" ${d.enabled?'checked':''}><span></span></label><span class="tag ${fm}">${fm}</span><code></code><span class="act"><button class="ib" title="edit">✎</button><button class="ib del" title="delete">✕</button></span>`;
   row.querySelector('code').textContent=d.pattern;
   row.querySelector('input').onchange=e=>{d.enabled=e.target.checked;change()};
   const [eb,xb]=row.querySelectorAll('.ib');
   eb.onclick=()=>{const p=prompt('Edit glob (must match the FULL command, use * at both ends)',d.pattern);if(p&&p.trim()&&p!==d.pattern){d.pattern=p.trim();change()}};
-  xb.onclick=()=>{if(confirm(`Delete rule "${d.pattern}"?\n(Switching it off keeps it as a comment.)`)){M.deny.splice(i,1);change()}};
-  row.ondragstart=e=>{e.dataTransfer.setData('text',i);row.classList.add('drag')};row.ondragend=()=>row.classList.remove('drag');
-  row.ondragover=e=>{e.preventDefault();row.classList.add('over')};row.ondragleave=()=>row.classList.remove('over');
-  row.ondrop=e=>{e.preventDefault();row.classList.remove('over');const from=+e.dataTransfer.getData('text');if(from===i)return;const [x]=M.deny.splice(from,1);M.deny.splice(i,0,x);change()};
+  xb.onclick=()=>{if(confirm(`Delete rule "${d.pattern}"?\n(Switching it off keeps it as a comment.)`)){M.deny.splice(M.deny.indexOf(d),1);change()}};
   R.append(row)});
  if(!shown)R.innerHTML='<div class="empty">No rules match.</div>';
  const on=M.deny.length-counts.off;$('cnt').textContent=`${on} on · ${counts.off} off`;
